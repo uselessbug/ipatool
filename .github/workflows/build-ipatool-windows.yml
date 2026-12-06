@@ -1,0 +1,63 @@
+name: Build ipatool Windows with Apple certificate URL fix
+
+on:
+  push:
+    paths:
+      - .github/workflows/build-ipatool-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out pinned upstream v2.8.1
+        uses: actions/checkout@v4
+        with:
+          repository: majd/ipatool
+          ref: 3e84853e2e5d60540a5022b64895d496910144eb
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.5'
+          cache: true
+      - name: Use the working Apple certificate download host
+        shell: python
+        run: |
+          from pathlib import Path
+          path = Path('internal/storeauth/http_client.go')
+          text = path.read_text()
+          old = 'https://www.apple.com/appleca/AppleIncRootCertificate.cer'
+          new = 'https://images.apple.com/appleca/AppleIncRootCertificate.cer'
+          assert text.count(old) == 1, 'Unexpected upstream certificate URL'
+          text = text.replace(old, new)
+          old_host = 'request.URL.Hostname() != "www.apple.com"'
+          assert text.count(old_host) == 1, 'Unexpected upstream redirect check'
+          text = text.replace(old_host, 'request.URL.Hostname() != "images.apple.com"')
+          path.write_text(text)
+      - name: Verify certificate matches Apple published fingerprint
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 https://images.apple.com/appleca/AppleIncRootCertificate.cer -o AppleIncRootCertificate.cer
+          echo 'b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024  AppleIncRootCertificate.cer' | sha256sum --check
+      - name: Run authentication package tests
+        run: go test -timeout 3m ./internal/storeauth
+      - name: Build Windows x64
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags='-X github.com/majd/ipatool/v2/cmd.version=2.8.1-apple-cert-fix' -o dist/ipatool.exe .
+      - name: Record source changes and binary checksum
+        run: |
+          git diff -- internal/storeauth/http_client.go > dist/apple-cert-url.patch
+          sha256sum dist/ipatool.exe > dist/ipatool.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipatool-windows-amd64-apple-cert-fix
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
